@@ -1,0 +1,3 @@
+The acceptance runner compiles `Stub.cs` with the local .NET Framework C# compiler into its unique fixture folder. Windows PowerShell 5.1 launches that executable through the wrapper's unchanged `Start-Process` capture helper.
+
+`GROK_STUB_MODE` selects normal, cancelled, nonzero, sleep, leak, leak-hooks, leak-mcp, leak-plugins, leak-permissions, empty, invalid, inspect-invalid, inspect-missing, or slow. `GROK_STUB_TRACE` receives JSONL observations of arguments, isolation variables and the packet index hash. Review JSON also reports the index hash at completion. The stub creates fixture session/memory folders so cleanup is exercised. It uses no network and never launches another process.

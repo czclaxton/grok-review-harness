@@ -1,0 +1,13 @@
+# Local configuration (copy config.example.json to config.json)
+config.json
+
+# Run storage, ledgers and receipts
+runs/
+*.jsonl
+*.manifest.json
+*.FAILED.txt
+
+# Acceptance-suite outputs
+tests/f-*/
+tests/results/
+tests/acceptance-report.md

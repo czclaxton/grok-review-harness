@@ -1,0 +1,29 @@
+{
+    "state": "active",
+    "approvedRoots": [
+        "C:/path/to/your/project"
+    ],
+    "standaloneRoots": [
+        "C:/path/to/scratch"
+    ],
+    "deniedRoots": [
+        "~/.ssh",
+        "~/.aws",
+        "~/.grok"
+    ],
+    "blindExclusions": [
+        "*.manifest.json",
+        "*.FAILED.txt",
+        "review-*.md",
+        "review-*.json",
+        "prior-review-*"
+    ],
+    "model": "grok-4.7",
+    "effort": "high",
+    "timeoutSec": 1500,
+    "timeoutSecMax": 2400,
+    "maxPacketKB": 3072,
+    "maxPacketKBMax": 8192,
+    "ledgerPath": "~/AppData/Local/grok-review/runs.jsonl",
+    "grokExe": "~/.grok/bin/grok.exe"
+}
