@@ -344,7 +344,7 @@ Check 'T-status: both states and dormant packet-only' {
         foreach ($state in 'active','dormant') {
             $testConfig.state=$state; Save-TestConfig
             $r=Invoke-Raw "status-$state" @('-Status')
-            Assert ($r.code -eq 0 -and $r.text -match "state: $state" -and $r.text -match 'wrapperVersion: 3.0.0' -and $r.text -match 'standaloneRoots:' -and $r.text -match 'grokExe exists: True') 'status incomplete'
+            Assert ($r.code -eq 0 -and $r.text -match "state: $state" -and $r.text -match 'wrapperVersion: 3.0.1' -and $r.text -match 'standaloneRoots:' -and $r.text -match 'grokExe exists: True') 'status incomplete'
         }
         $r=Run-Case 'dormant-packet'
         Assert ($r.code -eq 3 -and $null -eq $r.manifest) 'PacketOnly bypassed dormant'
@@ -737,7 +737,7 @@ Check 'T-shipped: shipped and single-element configs load' {
     try {
         $wrapper="$dir/grok-review.ps1"; Remove-Item env:GROK_REVIEW_TEST_CONFIG
         $r=Invoke-Raw 'shipped-status' @('-Status')
-        Assert ($r.code -eq 0 -and $r.text -match 'wrapperVersion: 3.0.0' -and $r.text -notmatch 'test config in use') $r.text
+        Assert ($r.code -eq 0 -and $r.text -match 'wrapperVersion: 3.0.1' -and $r.text -notmatch 'test config in use') $r.text
         $one=$testConfig | ConvertTo-Json -Depth 10 | ConvertFrom-Json
         foreach ($key in 'approvedRoots','deniedRoots','standaloneRoots','blindExclusions') { $one.$key=@($one.$key[0]) }
         Put "$dir/config.json" ($one | ConvertTo-Json -Depth 10)
@@ -889,6 +889,93 @@ Check 'T-index: blind names collapsed to count' {
     Assert ($index.blindOmitted -eq @($r.manifest.omissions | Where-Object { $_.reason -match 'blind exclusion:' }).Count) 'blind omission count wrong'
     Assert (@($r.manifest.omissions | Where-Object { $_.path -match 'reviewer-log.txt' }).Count -ge 1) 'external receipt lost blind name'
     'index has count only; external receipt retains paths and reasons'
+}
+Check 'T-index-scope: unrelated omissions stay out of the packet' {
+    $unrelated=@("$fixture/zq7-unrelated-credentials.txt","$fixture/zq7-unrelated-tool")
+    [IO.Directory]::CreateDirectory("$fixture/zq7-unrelated-tool/node_modules") | Out-Null
+    Put "$fixture/zq7-unrelated-credentials.txt" 'unrelated sensitive file'
+    Put "$fixture/zq7-unrelated-tool/node_modules/zq7-dependency.js" 'unrelated excluded file'
+    try {
+        $r=Run-Case 'index-scope'
+        Assert ($r.code -eq 0) $r.stderr
+        $packet=$r.manifest.packetPath
+        $index=[IO.File]::ReadAllText("$packet/_manifest.json") | ConvertFrom-Json
+        Assert (@($index.omissions).Count -eq 0) "unrelated omissions in index: $(@($index.omissions | ForEach-Object { $_.path }) -join ', ')"
+        foreach ($file in Get-ChildItem -LiteralPath $packet -Recurse -Force) {
+            $text=if ($file.PSIsContainer) { '' } else { [IO.File]::ReadAllText($file.FullName) }
+            foreach ($name in '.env','.claude','zq7-unrelated','node_modules','zq7-dependency') {
+                Assert (-not $file.Name.Contains($name) -and -not $text.Contains($name)) "unrelated name '$name' in packet file $($file.Name)"
+            }
+        }
+        $receipt=@($r.manifest.omissions)
+        Assert (@($receipt | Where-Object { $_.path -match '[\\/]\.env$' -and $_.reason -eq 'excluded sensitive filename' }).Count -eq 1) 'external receipt lost .env'
+        Assert (@($receipt | Where-Object { $_.path -match '[\\/]zq7-unrelated-credentials\.txt$' -and $_.reason -eq 'excluded sensitive filename' }).Count -eq 1) 'external receipt lost sensitive file'
+        Assert (@($receipt | Where-Object { $_.path -match '[\\/]zq7-unrelated-tool[\\/]node_modules$' -and $_.reason -match 'excluded directory: node_modules' }).Count -eq 1) 'external receipt lost excluded directory'
+    } finally { Remove-Item -LiteralPath $unrelated -Recurse -Force -ErrorAction SilentlyContinue }
+    'one-file packet, index included, names no unrelated .env, .claude, sensitive file or excluded directory; external receipt keeps them with reasons'
+}
+Check 'T-index-scope-dir: a requested directory keeps its own omissions' {
+    $gitArgs=@('-C',$fixture,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','core.hooksPath=NUL','-c','core.autocrlf=false')
+    $tracked="$fixture/src/zq8-tracked-credentials.txt"
+    [IO.Directory]::CreateDirectory("$fixture/src2") | Out-Null
+    Put "$fixture/src/zq8-inscope-secret.txt" 'in-scope sensitive file'
+    Put "$fixture/src2/zq8-sibling-secret.txt" 'prefix-sharing sibling'
+    Put $tracked 'tracked before'
+    & git @gitArgs add -- src/zq8-tracked-credentials.txt
+    & git @gitArgs commit --quiet -m 'Fixture tracked sensitive file'
+    if ($LASTEXITCODE -ne 0) { throw 'tracked fixture commit failed' }
+    Put $tracked 'tracked after'
+    try {
+        $r=Run-Case 'index-scope-dir' @('-Artifacts',"$fixture/src")
+        Assert ($r.code -eq 0) $r.stderr
+        $packet=$r.manifest.packetPath
+        $index=[IO.File]::ReadAllText("$packet/_manifest.json") | ConvertFrom-Json
+        $shown=@($index.omissions)
+        Assert (@($shown | Where-Object { $_.path -eq 'src/zq8-inscope-secret.txt' -and $_.reason -eq 'excluded sensitive filename' }).Count -eq 1) "in-scope inventory omission missing from index: $(@($shown | ForEach-Object { $_.path + '=' + $_.reason }) -join ', ')"
+        Assert (@($shown | Where-Object { $_.path -eq 'src/zq8-tracked-credentials.txt' -and $_.reason -eq 'git diff: excluded sensitive filename' }).Count -eq 1) 'in-scope git omission missing from index'
+        Assert (@($shown | Where-Object { $_.path -match 'zq8-sibling|src2' }).Count -eq 0) 'prefix-sharing sibling in index'
+        foreach ($file in Get-ChildItem -LiteralPath $packet -Recurse -Force) {
+            $text=if ($file.PSIsContainer) { '' } else { [IO.File]::ReadAllText($file.FullName) }
+            Assert (-not $file.Name.Contains('zq8-sibling') -and -not $text.Contains('zq8-sibling')) "sibling name in packet file $($file.Name)"
+        }
+        Assert (@($r.manifest.omissions | Where-Object { $_.path -match '[\\/]src2[\\/]zq8-sibling-secret\.txt$' -and $_.reason -eq 'excluded sensitive filename' }).Count -eq 1) 'external receipt lost sibling'
+    } finally {
+        Remove-Item -LiteralPath "$fixture/src/zq8-inscope-secret.txt","$fixture/src2" -Recurse -Force -ErrorAction SilentlyContinue
+        & git @gitArgs rm --quiet --force -- src/zq8-tracked-credentials.txt
+        & git @gitArgs commit --quiet -m 'Remove tracked sensitive fixture'
+    }
+    'directory request: index keeps src/ inventory and git omissions with reasons; src2/ sibling only in the receipt'
+}
+Check 'T-scope-file: a named file does not admit former descendants' {
+    $gitArgs=@('-C',$fixture,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','core.hooksPath=NUL','-c','core.autocrlf=false')
+    $item="$fixture/zq9-item"
+    [IO.Directory]::CreateDirectory($item) | Out-Null
+    Put "$item/zq9-old-child.txt" 'ZQ9-DELETED-MARKER'
+    Put "$item/zq9-gone.pem" 'former key'
+    & git @gitArgs add -- zq9-item/zq9-old-child.txt zq9-item/zq9-gone.pem
+    & git @gitArgs commit --quiet -m 'Fixture directory to become a file'
+    if ($LASTEXITCODE -ne 0) { throw 'directory fixture commit failed' }
+    Remove-Item -LiteralPath $item -Recurse -Force
+    Put $item 'ZQ9-NEW-FILE'
+    try {
+        $r=Run-Case 'scope-file' @('-Artifacts',$item)
+        Assert ($r.code -eq 0) $r.stderr
+        $packet=$r.manifest.packetPath
+        Assert ([IO.File]::ReadAllText("$packet/files/zq9-item") -eq 'ZQ9-NEW-FILE') 'named file not delivered'
+        Assert ([IO.File]::ReadAllText("$packet/_context/git-status.txt").Contains('?? zq9-item')) 'named file status missing'
+        foreach ($file in Get-ChildItem -LiteralPath $packet -Recurse -Force) {
+            $text=if ($file.PSIsContainer) { '' } else { [IO.File]::ReadAllText($file.FullName) }
+            foreach ($name in 'zq9-old-child','zq9-gone','ZQ9-DELETED-MARKER') {
+                Assert (-not $file.Name.Contains($name) -and -not $text.Contains($name)) "former descendant '$name' in packet file $($file.Name)"
+            }
+        }
+        Assert (@($r.manifest.omissions | Where-Object { $_.path -eq 'zq9-item/zq9-old-child.txt' -and $_.reason -eq 'git diff: outside the requested paths' }).Count -eq 1) 'external receipt lost out-of-scope git path'
+    } finally {
+        Remove-Item -LiteralPath $item -Force -ErrorAction SilentlyContinue
+        & git @gitArgs rm -r --quiet --cached -- zq9-item
+        & git @gitArgs commit --quiet -m 'Remove directory fixture'
+    }
+    'file replacing a directory: file and its status delivered; deleted children absent from index, status, stat and diff; receipt keeps them'
 }
 Check 'T-pairhash: packet-only and normal with git context' {
     $a=Run-Case 'pairhash-packet'; $b=Run-Case 'pairhash-review' -Review

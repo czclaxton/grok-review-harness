@@ -100,9 +100,15 @@ data are deleted; after a completed review, a cleanup failure is only a warning,
   an author. Commit subjects in `git log` are not filtered; use `-NoGitContext` when they could reveal prior
   review information. A changed `CLAUDE.md` or `AGENTS.md` inside the artifacts' scope appears in the git diff
   as-is, without the redaction applied to its renamed copy.
-- **Omission names can reach the reviewer.** The whole approved root is inventoried, and excluded, sensitive
-  and denied entries (names and reasons, not contents) are listed in the packet's `_manifest.json`, even for a
-  one-file review. Only blind exclusions are reduced to a count.
+- **Omissions within the requested evidence are shown to the reviewer.** The packet's `_manifest.json` names
+  only omissions inside the named artifacts and context (blind exclusions only as a count); the full list stays
+  in the operator receipt (`<Out>.manifest.json`). A named file covers only itself; a named folder covers what
+  is inside it. Git status, stat and diff rows are held to the same scope.
+- **A blind file that also has a sensitive name is listed by name.** The sensitive (or reparse-point) reason
+  wins over the blind one, so inside a requested folder such a file appears in the index instead of the count.
+- **Scope matching ignores case.** In a case-sensitive Windows folder, requesting `src` also covers `SRC`.
+- **`blindOmitted` counts the whole run.** It is every blind record in the receipt, not only those in the
+  requested evidence, so an unrelated blind file changes it, and one path can count twice (inventory and git).
 - **Inputs taken as found.** Directories are copied without consulting `.gitignore`, so an earlier review inside
   a selected folder is copied unless it matches a blind exclusion. The brief need not be under an approved root
   (only outside denied ones) and is not filtered by name. `-MaxPacketKB` is checked after the packet is built.

@@ -1,5 +1,7 @@
 ﻿# Grok review engine: run one blind, isolated review.
-# v3.0.0: config, approval, neutral packets, durable receipts; see README.md.
+# v3.0.1: config, approval, neutral packets, durable receipts; see README.md.
+#   3.0.1: the packet index lists only omissions inside the named artifacts/context (the receipt keeps all);
+#          a named file admits only itself, and git status/stat/diff paths are held to the same scope.
 # Runs xAI's Grok CLI as a contained, read-only, blind second reviewer on Windows.
 #
 # Usage (powershell -File also accepts comma-joined artifact/context paths):
@@ -53,7 +55,7 @@ param(
     [string[]]$AllowSecretHit = @()
 )
 $ErrorActionPreference = 'Stop'
-$WrapperVersion = '3.0.0'
+$WrapperVersion = '3.0.1'
 $realProfile = [Environment]::GetFolderPath('UserProfile')
 if ([string]::IsNullOrWhiteSpace($realProfile)) { Write-Output 'Cannot resolve the real user profile.'; exit 1 }
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -182,6 +184,21 @@ function Add-Omission([string]$Path, [string]$Reason) {
         $manifest.omissions += [ordered]@{ path = $Path; reason = $Reason }
         $omissionKeys[$key] = $true
     }
+}
+
+# The packet index lists only omissions inside the named artifacts/context; the receipt keeps the whole-root inventory.
+function Is-RequestedEvidence([string]$Path) {
+    if ($Path -eq 'git diff section') { return $true }
+    if (-not [IO.Path]::IsPathRooted($Path)) {
+        if (-not $manifest.repoRoot) { return $false }
+        $Path = Full-Path (Join-Path $manifest.repoRoot $Path)
+    }
+    # A named file admits only itself; only a named directory admits descendants.
+    foreach ($requested in $explicitPaths.Keys) {
+        if ($explicitFiles.ContainsKey($requested)) { if ($Path.Equals($requested, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+        elseif (Is-Within $Path $requested) { return $true }
+    }
+    return $false
 }
 
 function Exclusion-Reason([string]$Path) {
@@ -413,6 +430,7 @@ function Filter-GitDiff([string]$Text) {
             Assert-NotDenied $full
             if (-not $reason) { $reason = Blind-Reason $full }
             if (Has-ReparseAncestor $full) { $reason = 'reparse point or ancestor' }
+            if (-not $reason -and -not (Is-RequestedEvidence $full)) { $reason = 'outside the requested paths' }
             if ($reason) { Add-Omission $path "git diff: $reason"; $drop = $true }
         }
         if (-not $paths.Count) { Add-Omission 'git diff section' 'unrecognized patch header (fail closed)'; $drop = $true }
@@ -482,7 +500,7 @@ function Save-PacketIndex {
     $index.instructions = @($manifest.instructions | ForEach-Object { [ordered]@{ packetName=$_.packetName; redactions=$_.redactions } })
     $index.context = @($manifest.context | ForEach-Object { [ordered]@{ kind=$_.kind; packetPath=$_.packetPath; truncated=$_.truncated } })
     $index['blindOmitted'] = @($manifest.omissions | Where-Object { $_.reason -match 'blind exclusion:' }).Count
-    $index.omissions = @($manifest.omissions | Where-Object { $_.reason -notmatch 'blind exclusion:' } | ForEach-Object {
+    $index.omissions = @($manifest.omissions | Where-Object { $_.reason -notmatch 'blind exclusion:' -and (Is-RequestedEvidence $_.path) } | ForEach-Object {
         $path = $_.path
         if ([IO.Path]::IsPathRooted($path)) {
             if ($approvedRunRoot -and (Is-Within $path $approvedRunRoot)) { $path = Relative-Path $path $approvedRunRoot }
@@ -592,6 +610,7 @@ function Filter-GitLines([string]$Text, [string]$Name) {
             $reason = if (Is-Within $full $approvedRunRoot) { Exclusion-Reason (Relative-Path $full $approvedRunRoot) } else { 'outside approved run root' }
             if (-not $reason) { $reason = Blind-Reason $full }
             if (Has-ReparseAncestor $full) { $reason = 'reparse point or ancestor' }
+            if (-not $reason -and -not (Is-RequestedEvidence $full)) { $reason = 'outside the requested paths' }
         }
         if ($reason) { $manifest.gitContext.filteredLines++; continue }
         $kept += $line
